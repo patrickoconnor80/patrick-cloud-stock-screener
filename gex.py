@@ -391,17 +391,19 @@ def ticker_snapshot(src, ticker: str, now: datetime) -> dict:
     if pos:
         node = max(pos, key=pos.get)
         c, p = calls.get(node, 0), puts.get(node, 0)
+        near_total = sum(abs(v) for v in band2.values())
         days_to_exp = (nearest - now.date()).days
         in_window = (days_to_exp == 0 and PIN_WINDOW[0] <= now.time() <= PIN_WINDOW[1]) or \
                     (days_to_exp == 1 and EVE_WINDOW[0] <= now.time() <= EVE_WINDOW[1])
         checks = {
             "Net long gamma at spot": bool(long_gamma),
             "Node within 0.6% of spot": abs(node - spot) / spot <= PIN_MAX_DIST,
-            "Node is 15%+ of all gamma within 2%": pos[node] >= 0.15 * sum(abs(v) for v in band2.values()),
+            "Node is 15%+ of all gamma within 2%": pos[node] >= 0.15 * near_total,
             "Node is call-heavy (sign credible)": (c / (c + p) if c + p else 0) >= 0.55,
             "Expiration-day window": in_window,
         }
-        pin = {"node": node, "node_gex": round(pos[node]), "expiry": nearest.isoformat(),
+        pin = {"node": node, "node_gex": round(pos[node]), "share": round(pos[node] / near_total, 4),
+               "expiry": nearest.isoformat(),
                "checks": checks, "ready": all(checks.values())}
 
     # ---- levels, what remains after the nearest expiry, and the monthly opex

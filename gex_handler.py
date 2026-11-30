@@ -7,8 +7,8 @@ minutes on weekdays; the schedule is in UTC, so it is padded to cover market
 hours in both EST and EDT, and this handler skips runs outside 9:30-16:15 ET.
 
 Each run writes the snapshot to S3 for the website and emails (SES HTML, SNS text fallback):
-  - a PIN alert the first time a ticker's pin setup turns ready for a given
-    node and expiry (de-duplicated against the previous snapshot in S3), and
+  - at most one PIN alert per day, the first time any same-day pin is ready, for
+    the stronger ticker only (the day's pick is carried in the snapshot), and
   - an EVENT heads-up once, in the 3:30-3:44pm ET run on the trading day
     before a scheduled event (or that morning's 9:30 run for Monday events).
 
@@ -276,22 +276,38 @@ def previous_snapshot(s3):
         return {}
 
 
-def pin_alerts(payload, prev):
-    was_ready = {
-        (t["ticker"], t["pin"].get("node"), t["pin"].get("expiry"))
-        for t in prev.get("tickers", []) if t.get("pin", {}).get("ready")
-    }
+def choose_pin(payload, prev):
+    """Ticker to send the day's one pin alert for, or None. The stronger pin is the
+    one holding the larger share of its own nearby gamma (dollar gamma would nearly
+    always favor SPY), then the one closer to spot. The pick is recorded in
+    payload["pin_alerted"] and carried forward so later runs that day stay quiet."""
+    today = payload["generated_at"][:10]
+    sent = prev.get("pin_alerted") or {}
+    if sent.get("date") == today:
+        payload["pin_alerted"] = sent
+        return None
+    ready = [t for t in payload["tickers"]
+             if (t.get("pin") or {}).get("ready") and t["pin"]["expiry"] == today]
+    if not ready:
+        return None
+    best = max(ready, key=lambda t: (t["pin"]["share"], -abs(t["pin"]["node"] - t["spot"]) / t["spot"]))
+    payload["pin_alerted"] = {"date": today, "ticker": best["ticker"], "node": best["pin"]["node"]}
+    return best["ticker"]
+
+
+def pin_alerts(payload, ticker):
     today = payload["generated_at"][:10]
     events_today = [e["name"] for e in payload.get("events", []) if e["date"] == today]
     for t in payload["tickers"]:
-        pin = t.get("pin") or {}
-        if not pin.get("ready") or (t["ticker"], pin["node"], pin["expiry"]) in was_ready:
+        if t["ticker"] != ticker:
             continue
+        pin = t["pin"]
         node = f"{pin['node']:g}"
         m = Email("Pin alert", f"{t['ticker']} pin setup at {node}", ACCENT["pin"])
         m.lead(f"Dealers are net long gamma in {t['ticker']}, and the largest positive gamma node near spot is "
                f"{node}, expiring {_day(pin['expiry'])}. Every pin check passes.")
         m.stats([("Spot", f"${t['spot']:,.2f}"), ("Pin node", node), ("Node gamma", money(pin["node_gex"])),
+                 ("Nearby share", f"{pin['share']:.0%}"),
                  ("Gamma flip", f"{t['flip']:g}" if t.get("flip") else "-")])
         if events_today:
             m.callout(f"Scheduled event today: {'; '.join(events_today)}. Pins break on news.")
@@ -467,6 +483,7 @@ def lambda_handler(event, context):
     load_tradier_token()
     prev = previous_snapshot(s3)
     payload = gex.build_snapshot()
+    pin_pick = choose_pin(payload, prev)   # before the write, so the pick is saved
     s3.put_object(
         Bucket=RESULTS_BUCKET,
         Key=GEX_KEY,
@@ -483,7 +500,7 @@ def lambda_handler(event, context):
             },
         )
 
-    for fn, args in ((pin_alerts, (payload, prev)), (event_alerts, (payload, now)),
+    for fn, args in ((pin_alerts, (payload, pin_pick)), (event_alerts, (payload, now)),
                      (daily_digest, (payload, s3, now, bool(event.get("daily_digest"))))):
         try:
             fn(*args)
