@@ -20,6 +20,12 @@ and which way it is moving.
                        and the dollar, scored as tailwind/headwind for beta.
                        Kept out of the score: macro moves over months and does
                        not time tops and bottoms.
+  Positioning          CFTC futures positioning: asset managers + leveraged
+                       funds net long in E-mini S&P 500 and Nasdaq-100 futures
+                       as % of open interest, ranked over 3 years. Bottom-side
+                       only (light positioning has preceded better returns;
+                       crowded positioning has not marked tops). Kept out of
+                       the score: weekly, released with a 3-day lag.
 
 Survivorship caveat: member lists are today's, so older breadth runs a little
 strong (most for the Nasdaq-wide 200-day series, where delisted names are many).
@@ -386,6 +392,77 @@ def beta_panel(sphb: pd.Series, splv: pd.Series, spy: pd.Series) -> dict:
     }
 
 
+# ---------------------------------------------------------------- futures positioning (CFTC)
+COT_URL = "https://publicreporting.cftc.gov/resource/gpe5-46if.json"   # Traders in Financial Futures, futures only
+COT_MARKETS = [("es", "E-mini S&P 500", "13874A", "SPY"), ("nq", "E-mini Nasdaq-100", "209742", "QQQ")]
+COT_WEEKS = 156       # 3-year percentile window
+COT_ZONES = [(10, "Washed out"), (25, "Light"), (90, "Normal"), (101, "Crowded")]
+
+
+def cot_net(code: str) -> pd.DataFrame:
+    """Asset managers and leveraged funds, net long as % of open interest, keyed
+    by the Friday the report is published (Tuesday positions, released 3 days later)."""
+    f = ("report_date_as_yyyy_mm_dd,open_interest_all,asset_mgr_positions_long,asset_mgr_positions_short,"
+         "lev_money_positions_long,lev_money_positions_short")
+    r = requests.get(COT_URL, params={"cftc_contract_market_code": code, "$select": f,
+                                      "$order": "report_date_as_yyyy_mm_dd", "$limit": 5000}, headers=UA, timeout=30)
+    r.raise_for_status()
+    d = pd.DataFrame(r.json())
+    d.index = pd.to_datetime(d.pop("report_date_as_yyyy_mm_dd")) + pd.Timedelta(days=3)
+    d = d.astype(float)
+    oi = d.open_interest_all
+    am = (d.asset_mgr_positions_long - d.asset_mgr_positions_short) / oi * 100
+    lf = (d.lev_money_positions_long - d.lev_money_positions_short) / oi * 100
+    out = pd.DataFrame({"am": am, "lf": lf, "c": am + lf})
+    out["p"] = out.c.rolling(COT_WEEKS, min_periods=104).rank(pct=True) * 100
+    return out
+
+
+def cot_zone(p):
+    return next(name for hi, name in COT_ZONES if p <= hi)
+
+
+def positioning_panel() -> dict:
+    """Bottom-side only. Light futures positioning has come before better returns;
+    crowded positioning has not marked tops, so it carries no sell signal."""
+    out = []
+    for key, label, code, etf in COT_MARKETS:
+        d = cot_net(code)
+        w = ohlc(etf, period="max").Close.resample("W-FRI").last()   # full history: COT starts 2006
+        p = d.p.reindex(w.index, method="ffill", limit=1)
+        f4, f13 = w.shift(-4) / w - 1, w.shift(-13) / w - 1
+        bt = []
+        for lo, (hi, name) in zip([-1] + [z[0] for z in COT_ZONES[:-1]], COT_ZONES):
+            m = (p > lo) & (p <= hi)
+            r4, r13 = f4[m].dropna(), f13[m].dropna()
+            bt.append({"name": name, "lo": max(lo, 0), "hi": min(hi, 100), "weeks": int(len(r13)),
+                       "r4": rnd(r4.mean() * 100, 1) if len(r4) else None,
+                       "r13": rnd(r13.mean() * 100, 1) if len(r13) else None,
+                       "win13": rnd((r13 > 0).mean() * 100, 0) if len(r13) else None})
+        r13 = f13[p.notna()].dropna()
+        last = d.dropna(subset=["p"]).iloc[-1]
+        h = d[d.index >= "2019-01-01"].dropna(subset=["p"])
+        out.append({
+            "key": key, "label": label, "etf": etf, "as_of": d.index[-1].strftime("%Y-%m-%d"),
+            "positions": (d.index[-1] - pd.Timedelta(days=3)).strftime("%Y-%m-%d"),
+            "am": rnd(last.am), "lf": rnd(last.lf), "net": rnd(last.c), "pct": rnd(last.p, 0),
+            "chg4": rnd(last.c - d.c.iloc[-5]), "zone": cot_zone(last.p),
+            "hist": [{"d": i.strftime("%Y-%m-%d"), "c": rnd(r.c), "p": rnd(r.p, 0)} for i, r in h.iterrows()],
+            "backtest": bt, "base": {"weeks": int(len(r13)), "r4": rnd(f4[p.notna()].dropna().mean() * 100, 1),
+                                     "r13": rnd(r13.mean() * 100, 1), "win13": rnd((r13 > 0).mean() * 100, 0)},
+            "from": w[p.notna()].index[0].strftime("%Y"),
+        })
+    return {"markets": out}
+
+
+def _safe_positioning():
+    try:   # the CFTC feed must never block the cycle page
+        return positioning_panel()
+    except Exception as ex:
+        print(f"positioning failed: {type(ex).__name__}: {ex}")
+        return None
+
+
 # ---------------------------------------------------------------- de-risk dial
 DIAL_TICKERS = [t.strip().upper() for t in os.environ.get("DIAL_TICKERS", "IONQ,BFLY,ONDS,TSLA,SPCX,PRME").split(",") if t.strip()]
 DIAL_STEP, DIAL_FLOOR = 0.15, 0.35
@@ -635,6 +712,7 @@ def build(sp1500: list[str]) -> dict:
                        "weekly": [{"d": d.strftime("%Y-%m-%d"), "b": rnd(r.b), "ix": rnd(r.ix, 0)} for d, r in wk.iterrows()]},
         "beta": beta_panel(cl["SPHB"], cl["SPLV"], spy.Close),
         "macro": macro_panel(cl),
+        "positioning": _safe_positioning(),
         "dial": _safe_dial(signals, cl["^IRX"]),
         "backtest": {"buckets": buckets, "phases": phases, "setups": setups, "baseline": base,
                      "from": score.first_valid_index().strftime("%Y-%m-%d"), "to": last.strftime("%Y-%m-%d")},
