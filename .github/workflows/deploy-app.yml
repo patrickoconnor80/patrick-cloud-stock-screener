@@ -13,6 +13,9 @@ on:
       - "cycle.py"
       - "cycle_handler.py"
       - "charts.py"
+      - "schwab.py"
+      - "flow.py"
+      - "flow_handler.py"
       - "events.json"
       - ".github/workflows/deploy-app.yml"
   workflow_dispatch:
@@ -94,6 +97,19 @@ jobs:
             cat /tmp/cycle-output.json
           else
             echo "Market cycle function not created yet; run Terraform first."
+          fi
+
+      - name: Update whale-flow Lambda code
+        run: |
+          # No invoke: a deploy should not re-scan or re-send. Runs on its schedule.
+          FLOW_FUNCTION_NAME=patrick-cloud-dev-whale-flow
+          if aws lambda get-function --function-name "$FLOW_FUNCTION_NAME" >/dev/null 2>&1; then
+            aws lambda update-function-code \
+              --function-name "$FLOW_FUNCTION_NAME" \
+              --image-uri "${{ steps.build.outputs.image_uri }}"
+            aws lambda wait function-updated --function-name "$FLOW_FUNCTION_NAME"
+          else
+            echo "Whale-flow function not created yet; run Terraform first."
           fi
 
       - name: Invoke once so the site refreshes immediately

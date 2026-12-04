@@ -69,3 +69,24 @@ variable "charts_prefix" {
     type        = string
     default     = "stock-screener/charts/"
 }
+
+variable "flow_key" {
+    description = "S3 key (within website_bucket) for the whale-flow Lambda's state"
+    type        = string
+    default     = "stock-screener/flow.json"
+}
+
+variable "flow_scan_schedule_expression" {
+    description = "EventBridge schedule for the whale-flow scan (UTC)"
+    type        = string
+    # 21:45 UTC = 4:45pm EST / 5:45pm EDT, after the close so volumes are final.
+    default     = "cron(45 21 ? * MON-FRI *)"
+}
+
+variable "flow_confirm_schedule_expression" {
+    description = "EventBridge schedule for the whale-flow confirm (UTC)"
+    type        = string
+    # 13:30 and 15:30 UTC: next morning, after OCC open interest updates. The
+    # second run only does work if the first found OI not yet updated.
+    default     = "cron(30 13,15 ? * MON-FRI *)"
+}

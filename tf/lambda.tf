@@ -40,6 +40,7 @@ data "aws_iam_policy_document" "stock_screener_lambda" {
       "arn:aws:s3:::${var.website_bucket}/${var.results_key}",
       "arn:aws:s3:::${var.website_bucket}/${var.gex_key}",
       "arn:aws:s3:::${var.website_bucket}/${var.cycle_key}",
+      "arn:aws:s3:::${var.website_bucket}/${var.flow_key}",
       "arn:aws:s3:::${var.website_bucket}/${var.charts_prefix}*"
     ]
   }
@@ -68,6 +69,24 @@ data "aws_iam_policy_document" "stock_screener_lambda" {
     effect    = "Allow"
     actions   = ["ssm:GetParameter"]
     resources = ["arn:aws:ssm:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:parameter${local.tradier_token_param}"]
+  }
+
+  # Schwab secrets are made by hand; the "-*" covers Secrets Manager's random ARN suffix.
+  statement {
+    sid       = "ReadSchwabSecrets"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [
+      "arn:aws:secretsmanager:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:secret:${local.schwab_api_secret}-*",
+      "arn:aws:secretsmanager:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:secret:${local.schwab_token_secret}-*"
+    ]
+  }
+
+  statement {
+    sid       = "RefreshSchwabToken"
+    effect    = "Allow"
+    actions   = ["secretsmanager:PutSecretValue"]
+    resources = ["arn:aws:secretsmanager:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:secret:${local.schwab_token_secret}-*"]
   }
 
   statement {
