@@ -17,6 +17,7 @@ patrick-cloud account). The app key and secret are read from schwab/api.
 """
 
 import base64
+import gzip
 import json
 import subprocess
 import sys
@@ -64,7 +65,10 @@ def main():
         with urllib.request.urlopen(req, timeout=30) as resp:
             j = json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        sys.exit(f"Token exchange failed ({e.code}): {e.read().decode()[:300]}\n"
+        body = e.read()
+        if body[:2] == b"\x1f\x8b":   # Schwab gzips error bodies even unasked
+            body = gzip.decompress(body)
+        sys.exit(f"Token exchange failed ({e.code}): {body.decode(errors='replace')[:300]}\n"
                  "The code is only valid for ~30 seconds; run it again and paste quickly.")
 
     now = time.time()
