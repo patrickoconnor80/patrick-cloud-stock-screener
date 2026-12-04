@@ -23,6 +23,9 @@ MAX_DTE = int(os.environ.get("FLOW_MAX_DTE", "800"))
 MIN_PREMIUM = float(os.environ.get("FLOW_MIN_PREMIUM", "2e6"))
 MIN_VOLUME = int(os.environ.get("FLOW_MIN_VOLUME", "500"))
 VOL_OI_RATIO = float(os.environ.get("FLOW_VOL_OI_RATIO", "3"))
+# Deep in-the-money contracts trade in size for dividend capture, financing and
+# deep-ITM spreads; their premium is mostly intrinsic value, not a bet.
+MAX_ITM_PCT = float(os.environ.get("FLOW_MAX_ITM_PCT", "10"))
 CONFIRM_SHARE = float(os.environ.get("FLOW_CONFIRM_SHARE", "0.5"))
 WATCHLIST = [t.strip().upper() for t in os.environ.get(
     "FLOW_WATCHLIST", "SNDK,IONQ,BFLY,ONDS,TSLA,SPCX,PRME,PLTR,MSTR,COIN,HOOD,SMCI,ARM,RKLB,SOFI").split(",") if t.strip()]
@@ -67,7 +70,7 @@ def scan_ticker(client, ticker, today):
     for kind, c in _contracts(ch):
         vol, oi = int(c.get("totalVolume") or 0), int(c.get("openInterest") or 0)
         total += vol
-        if vol < MIN_VOLUME:
+        if vol < MIN_VOLUME or c.get("nonStandard"):   # adjusted contracts after splits/mergers
             continue
         price = c.get("last") or c.get("mark") or 0
         busy.append((kind, c, vol, oi, price))
@@ -84,6 +87,8 @@ def scan_ticker(client, ticker, today):
         otm = None
         if spot:
             otm = (strike / spot - 1) * 100 if kind == "C" else (1 - strike / spot) * 100
+            if otm < -MAX_ITM_PCT:
+                continue
         rows.append({
             "ticker": ticker, "symbol": c["symbol"], "type": kind, "strike": strike, "expiry": exp,
             "dte": c.get("daysToExpiration"), "volume": vol, "oi": oi, "price": price,
